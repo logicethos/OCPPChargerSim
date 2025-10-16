@@ -75,6 +75,7 @@ public sealed class ChargerClient
     private readonly bool _heartbeatEnabled;
     private CancellationToken _runCancellationToken;
     private bool _isRunning;
+    private volatile bool _stopRequested;
 
     private enum StateInitiator
     {
@@ -310,8 +311,9 @@ public sealed class ChargerClient
     {
         _runCancellationToken = cancellationToken;
         var attempt = 0;
+        _stopRequested = false;
 
-        while (!cancellationToken.IsCancellationRequested)
+        while (!cancellationToken.IsCancellationRequested && !_stopRequested)
         {
             ClientWebSocket? client = null;
             try
@@ -377,7 +379,7 @@ public sealed class ChargerClient
                 _isRunning = false;
             }
 
-            if (cancellationToken.IsCancellationRequested)
+            if (cancellationToken.IsCancellationRequested || _stopRequested)
             {
                 break;
             }
@@ -475,7 +477,16 @@ public sealed class ChargerClient
 
                 if (result.MessageType == WebSocketMessageType.Close)
                 {
-                    await _webSocket.CloseAsync(WebSocketCloseStatus.NormalClosure, "Closing", cancellationToken).ConfigureAwait(false);
+                    if (_stopRequested)
+                    {
+                        return;
+                    }
+
+                    if (_webSocket.State is WebSocketState.Open or WebSocketState.CloseReceived)
+                    {
+                        await _webSocket.CloseAsync(WebSocketCloseStatus.NormalClosure, "Closing", cancellationToken).ConfigureAwait(false);
+                    }
+
                     return;
                 }
 
@@ -985,6 +996,11 @@ private async Task BeginChargingSequenceAsync(string idTag, JsonElement payload,
 
     public async Task CloseAsync(CancellationToken cancellationToken = default)
     {
+        _stopRequested = true;
+        StopMeterValueLoop();
+        StopHeartbeatLoop();
+        await StopManualSimulationAsync().ConfigureAwait(false);
+
         var socket = _webSocket;
         if (socket is null)
         {

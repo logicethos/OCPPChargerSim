@@ -34,6 +34,7 @@ let chargers = [];
 let selectedChargerId = null;
 let chargePointSerialNumber = "0";
 let chargeBoxSerialNumber = "0";
+let closeBtnMode = "disconnect";
 
 const maxLogs = 500;
 
@@ -78,6 +79,16 @@ function formatLogLine(line) {
     return `<span class="log-line log-recv">${escaped}</span>`;
   }
 
+  if (line.includes(" - PROX ")) {
+    let proxClass = "log-prox";
+    if (line.includes("PROX EV->CS")) {
+      proxClass = "log-prox-evcs";
+    } else if (line.includes("PROX CS->EV")) {
+      proxClass = "log-prox-csev";
+    }
+    return `<span class="log-line ${proxClass}">${escaped}</span>`;
+  }
+
   return `<span class="log-line">${escaped}</span>`;
 }
 
@@ -94,6 +105,14 @@ function updateVehicleStatus(state) {
   vehicleStatusEl.dataset.status = baseState.trim().toLowerCase();
 
   const lowered = baseState.trim().toLowerCase();
+  if (lowered === "disconnected") {
+    setConnectionButtonMode("connect");
+  } else if (lowered === "connecting") {
+    setConnectionButtonMode("connecting");
+  } else {
+    setConnectionButtonMode("disconnect");
+  }
+
   if (lowered !== "charging" && lowered !== "preparing") {
     clearMetricsDisplay();
   }
@@ -266,6 +285,33 @@ function setConnectionStatus(state, message) {
   connectionStatusEl.classList.add(state);
 }
 
+function setConnectionButtonMode(mode) {
+  if (!closeBtn) {
+    return;
+  }
+
+  closeBtnMode = mode;
+  closeBtn.dataset.mode = mode;
+
+  switch (mode) {
+    case "connect":
+      closeBtn.disabled = false;
+      closeBtn.textContent = "Connect";
+      closeBtn.classList.remove("danger");
+      break;
+    case "connecting":
+      closeBtn.disabled = true;
+      closeBtn.textContent = "Connecting…";
+      closeBtn.classList.remove("danger");
+      break;
+    default:
+      closeBtn.disabled = false;
+      closeBtn.textContent = "Close Connection";
+      closeBtn.classList.add("danger");
+      break;
+  }
+}
+
 async function loadSnapshot() {
   try {
     const response = await fetch("/api/state");
@@ -405,17 +451,39 @@ function setupControls(connection) {
   });
 
   closeBtn?.addEventListener("click", async () => {
+    if (!closeBtn) {
+      return;
+    }
+
+    if (closeBtnMode === "connect") {
+      setConnectionButtonMode("connecting");
+      try {
+        await postJson("/api/connect", {});
+        await loadSnapshot();
+      } catch (error) {
+        console.error(error);
+        alert(error.message ?? "Failed to connect");
+        setConnectionButtonMode("connect");
+      }
+      return;
+    }
+
     closeBtn.disabled = true;
     const original = closeBtn.textContent;
+    let closeFailed = false;
     closeBtn.textContent = "Closing…";
     try {
       await postJson("/api/close", {});
     } catch (error) {
+      closeFailed = true;
       console.error(error);
       alert(error.message ?? "Failed to close connection");
     } finally {
       closeBtn.disabled = false;
       closeBtn.textContent = original ?? "Close Connection";
+      if (!closeFailed) {
+        setConnectionButtonMode("connect");
+      }
     }
   });
 

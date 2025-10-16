@@ -1,6 +1,7 @@
 using System.Linq;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.SignalR;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using OcppWeb.Hubs;
@@ -18,6 +19,7 @@ builder.Services.AddSingleton<SimulatorState>();
 builder.Services.AddSingleton<SimulatorCoordinator>();
 builder.Services.AddSingleton(sp => new SimulatorConfigurationProvider(builder.Configuration, builder.Environment.ContentRootPath, chargerCatalog));
 builder.Services.AddHostedService<SimulatorHostedService>();
+builder.Services.AddSingleton<ProxyService>();
 
 builder.WebHost.ConfigureKestrel(options =>
 {
@@ -26,10 +28,26 @@ builder.WebHost.ConfigureKestrel(options =>
 
 var app = builder.Build();
 
+app.UseWebSockets();
 app.UseDefaultFiles();
 app.UseStaticFiles();
 
 app.MapHub<SimulatorHub>("/hub/simulator");
+
+app.Map("/proxy", builder =>
+{
+    builder.Run(async context =>
+    {
+        if (!context.WebSockets.IsWebSocketRequest)
+        {
+            context.Response.StatusCode = StatusCodes.Status400BadRequest;
+            return;
+        }
+
+        var proxyService = context.RequestServices.GetRequiredService<ProxyService>();
+        await proxyService.HandleAsync(context).ConfigureAwait(false);
+    });
+});
 
 app.MapGet("/api/logs", (SimulatorState state) => Results.Ok(state.GetLogs()));
 
@@ -165,7 +183,7 @@ app.MapGet("/api/state", (SimulatorState state, SimulatorConfigurationProvider c
     });
 });
 
-app.MapPost("/api/bootstrap", async (BootstrapRequest request, SimulatorConfigurationProvider provider, SimulatorState state, ChargerCatalog catalog, CancellationToken cancellationToken) =>
+app.MapPost("/api/bootstrap", async (BootstrapRequest request, SimulatorConfigurationProvider provider, SimulatorState state, SimulatorCoordinator coordinator, ChargerCatalog catalog, CancellationToken cancellationToken) =>
 {
     if (string.IsNullOrWhiteSpace(request.Url) || string.IsNullOrWhiteSpace(request.Identity) || string.IsNullOrWhiteSpace(request.AuthKey))
     {
@@ -191,10 +209,29 @@ app.MapPost("/api/bootstrap", async (BootstrapRequest request, SimulatorConfigur
     }, cancellationToken).ConfigureAwait(false);
 
     state.SetConfigurationRequirement(snapshot.RequiresConfiguration, snapshot.ConfigurationFileMissing);
-    state.SetConnectionDetails(snapshot.Options.Url ?? "—", snapshot.Options.Identity ?? "—", snapshot.Options.AuthKey ?? "—");
+    var resolvedUrl = snapshot.Options.Url;
+    if (!string.IsNullOrWhiteSpace(resolvedUrl))
+    {
+        resolvedUrl = OcppEndpointHelper.EnsureChargeBoxIdentity(resolvedUrl, snapshot.Options.Identity).ToString();
+    }
+    state.SetConnectionDetails(resolvedUrl ?? "—", snapshot.Options.Identity ?? "—", snapshot.Options.AuthKey ?? "—");
     state.SetSelectedCharger(snapshot.Options.ChargerId);
     state.SetSerialNumbers(snapshot.Options.ChargePointSerialNumber ?? "0", snapshot.Options.ChargeBoxSerialNumber ?? "0");
+    coordinator.ClearManualStop();
 
+    return Results.Accepted();
+});
+
+app.MapPost("/api/connect", (SimulatorCoordinator coordinator, SimulatorConfigurationProvider provider, SimulatorState state, IHubContext<SimulatorHub, ISimulatorClient> hubContext) =>
+{
+    if (!provider.HasValidConfiguration)
+    {
+        return Results.BadRequest(new { error = "Simulator configuration is incomplete." });
+    }
+
+    coordinator.ClearManualStop();
+    state.SetVehicleState("Connecting");
+    _ = hubContext.Clients.All.VehicleStateChanged("Connecting");
     return Results.Accepted();
 });
 

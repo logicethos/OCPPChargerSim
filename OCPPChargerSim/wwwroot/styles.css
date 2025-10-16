@@ -393,6 +393,18 @@ button:active {
   color: #34d399;
 }
 
+.log-prox {
+  color: #facc15;
+}
+
+.log-prox-evcs {
+  color: #f97316;
+}
+
+.log-prox-csev {
+  color: #22c55e;
+}
+
 .log-error {
   color: #f87171;
 }

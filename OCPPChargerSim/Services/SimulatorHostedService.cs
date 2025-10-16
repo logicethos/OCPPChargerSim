@@ -39,6 +39,15 @@ public sealed class SimulatorHostedService : BackgroundService
     {
         while (!stoppingToken.IsCancellationRequested)
         {
+            try
+            {
+                await _coordinator.WaitForManualResumeAsync(stoppingToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            {
+                break;
+            }
+
             var snapshot = _configurationProvider.Snapshot;
             _state.SetConfigurationRequirement(snapshot.RequiresConfiguration, snapshot.ConfigurationFileMissing);
             _state.SetSelectedCharger(_catalog.TryGet(snapshot.Options.ChargerId, out _) ? snapshot.Options.ChargerId : null);
@@ -115,8 +124,10 @@ public sealed class SimulatorHostedService : BackgroundService
             charger.Iccid,
             charger.Imsi);
 
+        var targetUri = OcppEndpointHelper.EnsureChargeBoxIdentity(options.Url!, options.Identity);
+
         var client = new ChargerClient(
-            new Uri(options.Url),
+            targetUri,
             options.Identity,
             options.AuthKey,
             identity,
@@ -131,7 +142,7 @@ public sealed class SimulatorHostedService : BackgroundService
         _state.SetConfigurationSnapshot(client.ConfigurationSnapshot);
         _state.SetBootConfiguration(client.BootConfiguration);
         _state.SetMetrics(client.LatestSample);
-        _state.SetConnectionDetails(options.Url, options.Identity, options.AuthKey);
+        _state.SetConnectionDetails(targetUri.ToString(), options.Identity, options.AuthKey);
         _state.SetLoggingEnabled(logger.IsFileLoggingEnabled);
         _state.SetSelectedCharger(charger.Id);
         _state.SetSerialNumbers(options.ChargePointSerialNumber ?? "0", options.ChargeBoxSerialNumber ?? "0");
